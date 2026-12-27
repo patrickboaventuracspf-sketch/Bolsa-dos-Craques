@@ -1,0 +1,164 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Bolsa dos Craques</title>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@800&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font:16px system-ui,sans-serif;color:#fff;background:#0e5a38 repeating-linear-gradient(#0000 0 90px,#ffffff0a 90px 180px)}
+main,header,nav{max-width:860px;margin:auto;padding:12px}
+h1,h3,.v{font-family:'Big Shoulders Display',Impact,sans-serif;margin:0}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+nav{display:flex;gap:6px;overflow-x:auto}
+button,input,select{font:inherit;padding:9px 12px;border-radius:8px;border:2px solid #10231b}
+button{background:#ffd23f;color:#10231b;font-weight:700;cursor:pointer}button.off{background:#fff}
+.grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:12px}
+.fig{background:#fff;color:#10231b;border:5px solid #fff;border-radius:6px;outline:2px solid #ffd23f;display:flex;flex-direction:column;gap:5px}
+.fig .t{background:#10231b;color:#fff;padding:10px;min-height:52px}.v{font-size:2rem}
+.sobe{color:#08783e}.cai{color:#c0261c}
+.linha{background:#fff;color:#10231b;border-radius:8px;padding:10px;margin:6px 0}
+form{display:grid;gap:8px;margin:0 0 24px}label{display:flex;justify-content:space-between;align-items:center}label input{width:80px}
+</style></head><body>
+<header><h1>Bolsa dos Craques</h1><div id="eu"></div></header><nav id="nav"></nav><main id="app">Carregando…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+let uid, aba = "Mercado", D = {}, anterior = "";
+const nome = id => esc(D.perfis.find(p => p.id === id)?.nome ?? "?");
+const jog = id => D.jogadores.find(j => j.id === id);
+const sinal = n => `<span class="${n >= 0 ? "sobe" : "cai"}">${n > 0 ? "+" : ""}${n}</span>`;
+
+async function rpc(f, args) {
+  const { error } = await sb.rpc(f, args);
+  if (error) alert(error.code === "23505" ? "Essa partida já foi registrada." : error.message);
+  await carregar(); return !error;
+}
+
+async function carregar() {
+  await sb.rpc("tick");
+  const t = ["perfis", "jogadores", "partidas", "contratos", "opcoes"];
+  const r = await Promise.all(t.map(n => sb.from(n).select("*")));
+  if (r.some(x => x.error)) return $("app").textContent = "Erro ao carregar. Confira o schema.sql.";
+  t.forEach((n, i) => D[n] = r[i].data);
+  const agora = JSON.stringify(D);
+  if (agora !== anterior) { anterior = agora; if (aba !== "Admin") desenhar(); topo(); }
+}
+
+function topo() {
+  const eu = D.perfis.find(p => p.id === uid);
+  $("eu").innerHTML = `<b>${eu.saldo} 🪙</b> <button onclick="sb.auth.signOut().then(()=>location.reload())">Sair</button>`;
+  const abas = ["Mercado", "Meu time", "Bolsa", "Ranking", ...(eu.admin ? ["Admin"] : [])];
+  $("nav").innerHTML = abas.map(a => `<button class="${a === aba ? "" : "off"}" onclick="ir('${a}')">${a}</button>`).join("");
+}
+function ir(a) { aba = a; topo(); desenhar(); }
+
+function figurinha(j) {
+  let extra = "", min = j.lance ? j.lance + 100 : j.valor;
+  if (j.status === "leilao") extra = `<div>⏱️ <b data-fim="${j.fim}"></b></div>
+    <div>${j.lider ? `${j.lance} 🪙 de ${nome(j.lider)}` : "Sem lances"}</div>
+    ${j.lider === uid ? "<b>Você está na frente</b>" : `<button onclick="rpc('dar_lance',{p_id:${j.id},p_valor:${min}})">Dar ${min}</button>
+    <button class="off" onclick="rpc('dar_lance',{p_id:${j.id},p_valor:${min + 300}})">Dar ${min + 300}</button>`}`;
+  else if (j.status === "livre") extra = `<button onclick="rpc('pegar',{p_id:${j.id}})">Pegar agora</button>`;
+  else if (j.status === "disponivel") extra = "<small>Aguardando leilão</small>";
+  else extra = `<small>Dono: ${nome(j.dono)}<br>Pagou ${j.preco}, jogos ${j.jogos}/5</small> <b>${sinal(j.valor - j.preco)}</b>`;
+  return `<div class="fig"><div class="t"><h3>${esc(j.nome)}</h3><small>${j.pos}</small></div>
+    <div class="v">${j.valor} 🪙</div>${extra}</div>`;
+}
+const grade = l => l.length ? `<div class="grade">${l.map(figurinha).join("")}</div>` : "<p>Nenhum jogador aqui ainda. Dispute um no Mercado.</p>";
+const linhas = l => l.map(x => `<div class="linha">${x}</div>`).join("") || "<p>Ainda sem dados.</p>";
+
+function desenhar() {
+  const J = [...D.jogadores].sort((a, b) => b.valor - a.valor);
+  const mult = D.opcoes[0].evento;
+  let h = mult > 1 ? `<div class="linha">🚨 Evento: gols e assistências valem ×${mult}</div>` : "";
+  if (aba === "Mercado") {
+    const ordem = { leilao: 0, livre: 1, disponivel: 2, contratado: 3 };
+    h += grade(J.sort((a, b) => ordem[a.status] - ordem[b.status]));
+  } else if (aba === "Meu time") {
+    h += grade(J.filter(j => j.dono === uid)) + "<h3>Contratos encerrados</h3>" +
+      linhas(D.contratos.filter(c => c.perfil === uid).reverse().map(c => `${esc(jog(c.jogador).nome)}: ${c.preco} → ${c.retorno} (${sinal(c.retorno - c.preco)})`));
+  } else if (aba === "Bolsa") {
+    h += linhas(J.sort((a, b) => b.variacao - a.variacao).map(j => `<b>${esc(j.nome)}</b> ${j.valor} 🪙 ${sinal(Number(j.variacao))}%`));
+  } else if (aba === "Ranking") {
+    const soma = (p, c) => D.jogadores.reduce((s, j) => s + (j[p] === c.id ? (p === "dono" ? j.valor : j.lance) : 0), 0);
+    const lista = (titulo, f, asc) => `<h3>${titulo}</h3>` + linhas(D.perfis.map(p => [p, f(p)]).filter(x => x[1] !== null)
+      .sort((a, b) => asc ? a[1] - b[1] : b[1] - a[1]).slice(0, 10).map(([p, v], i) => `${i + 1}. ${esc(p.nome)}: ${v} 🪙`));
+    const de = (p, f) => { const l = D.contratos.filter(c => c.perfil === p.id); return l.length ? f(l) : null; };
+    h += lista("Patrimônio", p => p.saldo + soma("dono", p) + soma("lider", p)) +
+      lista("Maior lucro", p => de(p, l => l.reduce((s, c) => s + c.retorno - c.preco, 0))) +
+      lista("Pior investimento", p => de(p, l => Math.min(...l.map(c => c.retorno - c.preco))), true) +
+      lista("Maior compra", p => de(p, l => Math.max(...l.map(c => c.preco))));
+  } else h = admin(J);
+  $("app").innerHTML = h; relogio();
+}
+
+function admin(J) {
+  const op = J.map(j => `<option value="${j.id}">${esc(j.nome)}</option>`).join("");
+  const num = (n, r) => `<label>${r}<input name="${n}" type="number" min="0" value="0"></label>`;
+  return `<form onsubmit="return enviar(event,'abrir')"><h3>Abrir mercado</h3>
+  <input name="qtd" type="number" min="1" max="10" value="5"><button>Abrir leilões</button></form>
+  <form onsubmit="return enviar(event,'partida')"><h3>Registrar partida</h3><select name="id">${op}</select>
+  <input name="partida" placeholder="Ex.: Real x Barça 10/01" required>
+  <select name="res"><option value="vitoria">Vitória</option><option value="empate">Empate</option><option value="derrota">Derrota</option>
+  <option value="banco">Banco sem entrar</option><option value="nao_relacionado">Não relacionado</option></select>
+  ${num("gol", "Gols")}${num("assist", "Assistências")}${num("amarelo", "Amarelos")}${num("vermelho", "Vermelhos")}
+  ${num("contra", "Gols contra")}${num("sem_gol", "Sem sofrer gol (0 ou 1)")}${num("defesa", "Defesas")}
+  ${num("penalti", "Pênaltis defendidos")}${num("sofrido", "Gols sofridos")}<button>Registrar partida</button></form>
+  <form onsubmit="return enviar(event,'salvar')"><h3>Cadastrar ou corrigir jogador</h3><input name="nome" placeholder="Nome" required>
+  <select name="pos"><option>ATA</option><option>MEI</option><option>DEF</option><option>GOL</option></select>
+  <input name="valor" type="number" min="100" placeholder="Valor" required><button>Salvar jogador</button></form>
+  <form onsubmit="return enviar(event,'evento')"><h3>Evento (1 = normal)</h3>
+  <input name="mult" type="number" min="1" max="3" step="0.1" value="1.5"><button>Ativar</button></form>
+  <form onsubmit="return enviar(event,'finalizar')"><h3>Encerrar contrato</h3><select name="id">${op}</select><button>Encerrar</button></form>`;
+}
+
+async function entrar(e) {
+  e.preventDefault();
+  const v = Object.fromEntries(new FormData(e.target));
+  const conta = { email: v.email, password: v.senha };
+  let r;
+  if (e.submitter.value === "criar") {
+    if (!v.apelido.trim()) return alert("Escolha um apelido.");
+    r = await sb.auth.signUp({ ...conta, options: { data: { full_name: v.apelido.trim() } } });
+  } else r = await sb.auth.signInWithPassword(conta);
+  if (r.error) return alert(r.error.message);
+  if (!r.data.session) return alert("Confirme seu e-mail ou desligue 'Confirm email' no Supabase.");
+  location.reload();
+}
+
+async function enviar(e, tipo) {
+  e.preventDefault();
+  const v = Object.fromEntries(new FormData(e.target));
+  let args;
+  if (tipo === "abrir") args = ["abrir_mercado", { p_qtd: +v.qtd }];
+  if (tipo === "salvar") args = ["salvar_jogador", { p_nome: v.nome, p_pos: v.pos, p_valor: +v.valor }];
+  if (tipo === "evento") args = ["evento", { p_mult: +v.mult }];
+  if (tipo === "finalizar") args = ["finalizar", { p_id: +v.id }];
+  if (tipo === "partida") {
+    const { id, partida, res, ...stats } = v;
+    if (res === "banco" || res === "nao_relacionado") stats.ausencia = res; else stats[res] = 1;
+    args = ["partida", { p_id: +id, p_partida: partida, p: stats }];
+  }
+  if (await rpc(...args)) { alert("Feito!"); desenhar(); }
+}
+
+function relogio() {
+  document.querySelectorAll("[data-fim]").forEach(e =>
+    e.textContent = Math.max(0, Math.ceil((new Date(e.dataset.fim) - Date.now()) / 1000)) + "s");
+}
+
+(async () => {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) {
+    $("app").innerHTML = `<p>Dispute craques em leilão e lucre quando eles jogarem bem.</p>
+      <form onsubmit="entrar(event)"><input name="apelido" placeholder="Apelido (só para criar conta)" maxlength="20">
+      <input name="email" type="email" placeholder="E-mail" required>
+      <input name="senha" type="password" placeholder="Senha (mínimo 6)" minlength="6" required>
+      <button value="entrar">Entrar</button><button class="off" value="criar">Criar conta</button></form>`;
+    return;
+  }
+  uid = session.user.id;
+  await carregar();
+  setInterval(carregar, 3000); setInterval(relogio, 500);
+})();
+</script></body></html>
