@@ -37,18 +37,18 @@ async function rpc(f, args) {
 async function carregar() {
   const tk = await sb.rpc("tick");
   if (tk.error?.code === "23503") { await sb.auth.signOut(); return location.reload(); }
-  const t = ["perfis", "jogadores", "partidas", "contratos", "opcoes"];
+  const t = ["perfis", "jogadores", "partidas", "contratos", "opcoes", "jogos", "rascunhos"];
   const r = await Promise.all(t.map(n => sb.from(n).select("*")));
   if (r.some(x => x.error)) return $("app").textContent = "Erro ao carregar. Confira o schema.sql.";
   t.forEach((n, i) => D[n] = r[i].data);
   const agora = JSON.stringify(D);
-  if (agora !== anterior) { anterior = agora; if (aba !== "Admin") desenhar(); topo(); }
+  if (agora !== anterior) { anterior = agora; if (!["Admin", "Jogos"].includes(aba)) desenhar(); topo(); }
 }
 
 function topo() {
   const eu = D.perfis.find(p => p.id === uid);
   $("eu").innerHTML = `<b>${eu.saldo} 🪙</b> <button onclick="sb.auth.signOut().then(()=>location.reload())">Sair</button>`;
-  const abas = !eu.aprovado ? [] : ["Mercado", "Meu time", "Bolsa", "Ranking", ...(eu.admin ? ["Admin"] : [])];
+  const abas = !eu.aprovado ? [] : ["Mercado", "Meu time", "Bolsa", "Ranking", ...(eu.admin ? ["Jogos", "Admin"] : [])];
   $("nav").innerHTML = abas.map(a => `<button class="${a === aba ? "" : "off"}" onclick="ir('${a}')">${a}</button>`).join("");
 }
 function ir(a) { aba = a; topo(); desenhar(); }
@@ -61,8 +61,8 @@ function figurinha(j) {
     <button class="off" onclick="rpc('dar_lance',{p_id:${j.id},p_valor:${min + 300}})">Dar ${min + 300}</button>`}`;
   else if (j.status === "livre") extra = `<button onclick="rpc('pegar',{p_id:${j.id}})">Pegar agora</button>`;
   else if (j.status === "disponivel") extra = "<small>Aguardando leilão</small>";
-  else extra = `<small>Dono: ${nome(j.dono)}<br>Pagou ${j.preco}, jogos ${j.jogos}/5</small> <b>${sinal(j.valor - j.preco)}</b>`;
-  return `<div class="fig"><div class="t"><h3>${esc(j.nome)}</h3><small>${j.pos}</small></div>
+  else extra = `<small>Dono: ${nome(j.dono)}<br>Pagou ${j.preco}, rodadas ${j.jogos}/${j.rodadas}</small> <b>${sinal(j.valor - j.preco)}</b>`;
+  return `<div class="fig"><div class="t"><h3>${esc(j.nome)}</h3><small>${j.pos} · ${esc(j.time ?? "sem time")}</small></div>
     <div class="v">${j.valor} 🪙</div>${extra}</div>`;
 }
 const grade = l => l.length ? `<div class="grade">${l.map(figurinha).join("")}</div>` : "<p>Nenhum jogador aqui ainda. Dispute um no Mercado.</p>";
@@ -91,7 +91,8 @@ function desenhar() {
       lista("Maior lucro", p => de(p, l => l.reduce((s, c) => s + c.retorno - c.preco, 0))) +
       lista("Pior investimento", p => de(p, l => Math.min(...l.map(c => c.retorno - c.preco))), true) +
       lista("Maior compra", p => de(p, l => Math.max(...l.map(c => c.preco))));
-  } else h = admin(J);
+  } else if (aba === "Jogos") h = jogos(J);
+  else h = admin(J);
   $("app").innerHTML = h; relogio();
 }
 
@@ -103,16 +104,14 @@ function admin(J) {
       ${p.aprovado ? "" : `<button onclick="membro('aprovar','${p.id}')">Aprovar</button>`}
       <button class="off" onclick="membro('remover','${p.id}')">Remover</button></div>`).join("");
   return `<h3>Participantes</h3>${gente || "<p>Ninguém além de você ainda.</p>"}<form onsubmit="return enviar(event,'abrir')"><h3>Abrir mercado</h3>
-  <input name="qtd" type="number" min="1" max="10" value="5"><button>Abrir leilões</button></form>
-  <form onsubmit="return enviar(event,'partida')"><h3>Registrar partida</h3><select name="id">${op}</select>
-  <input name="partida" placeholder="Ex.: Real x Barça 10/01" required>
-  <select name="res"><option value="vitoria">Vitória</option><option value="empate">Empate</option><option value="derrota">Derrota</option>
-  <option value="banco">Banco sem entrar</option><option value="nao_relacionado">Não relacionado</option></select>
-  ${num("gol", "Gols")}${num("assist", "Assistências")}${num("amarelo", "Amarelos")}${num("vermelho", "Vermelhos")}
-  ${num("contra", "Gols contra")}${num("sem_gol", "Sem sofrer gol (0 ou 1)")}${num("defesa", "Defesas")}
-  ${num("penalti", "Pênaltis defendidos")}${num("sofrido", "Gols sofridos")}<button>Registrar partida</button></form>
+  <label>Sortear quantos<input name="qtd" type="number" min="1" max="20" value="5"></label>
+  <label>Rodadas de contrato<input name="rodadas" type="number" min="1" max="10" value="2"></label>
+  <details><summary>Ou escolher a dedo</summary>${J.filter(j => ["disponivel", "livre"].includes(j.status))
+    .map(j => `<label>${esc(j.nome)}<input type="checkbox" name="ids" value="${j.id}"></label>`).join("")}</details>
+  <button>Abrir leilões</button></form>
   <form onsubmit="return enviar(event,'salvar')"><h3>Cadastrar ou corrigir jogador</h3><input name="nome" placeholder="Nome" required>
   <select name="pos"><option>ATA</option><option>MEI</option><option>DEF</option><option>GOL</option></select>
+  <input name="time" placeholder="Time (igual ao do jogo)" list="times" required>${times()}
   <input name="valor" type="number" min="100" placeholder="Valor" required><button>Salvar jogador</button></form>
   <form onsubmit="return enviar(event,'evento')"><h3>Evento (1 = normal)</h3>
   <input name="mult" type="number" min="1" max="3" step="0.1" value="1.5"><button>Ativar</button></form>
@@ -139,23 +138,65 @@ async function entrar(e) {
 
 async function enviar(e, tipo) {
   e.preventDefault();
-  const v = Object.fromEntries(new FormData(e.target));
+  const fd = new FormData(e.target), v = Object.fromEntries(fd);
   let args;
-  if (tipo === "abrir") args = ["abrir_mercado", { p_qtd: +v.qtd }];
-  if (tipo === "salvar") args = ["salvar_jogador", { p_nome: v.nome, p_pos: v.pos, p_valor: +v.valor }];
+  if (tipo === "abrir") args = ["abrir_mercado", { p_qtd: +v.qtd, p_rodadas: +v.rodadas, p_ids: fd.getAll("ids").length ? fd.getAll("ids").map(Number) : null }];
+  if (tipo === "salvar") args = ["salvar_jogador", { p_nome: v.nome, p_pos: v.pos, p_valor: +v.valor, p_time: v.time }];
+  if (tipo === "jogo") args = ["novo_jogo", { p_casa: v.casa, p_fora: v.fora, p_camp: v.camp, p_data: v.data }];
+  if (tipo === "placar") args = ["placar", { p_jogo: aberto, p_casa: +v.casa, p_fora: +v.fora }];
   if (tipo === "evento") args = ["evento", { p_mult: +v.mult }];
   if (tipo === "finalizar") args = ["finalizar", { p_id: +v.id }];
-  if (tipo === "partida") {
-    const { id, partida, res, ...stats } = v;
-    if (res === "banco" || res === "nao_relacionado") stats.ausencia = res; else stats[res] = 1;
-    args = ["partida", { p_id: +id, p_partida: partida, p: stats }];
+  if (tipo === "stats") {
+    const { id, sit, ...n } = v;
+    Object.keys(n).forEach(k => n[k] = +n[k]);
+    args = ["rascunho", { p_jogo: aberto, p_jogador: +id, p: { sit, ...n } }];
   }
-  if (await rpc(...args)) { alert("Feito!"); desenhar(); }
+  if (await rpc(...args)) desenhar();
 }
 
 async function membro(acao, id) {
   if (acao === "remover" && !confirm(`Remover ${D.perfis.find(p => p.id === id).nome}? Não dá para desfazer.`)) return;
   if (await rpc(acao, { p_id: id })) desenhar();
+}
+
+let aberto = null;
+const times = () => `<datalist id="times">${[...new Set([...D.jogadores.map(j => j.time), ...D.jogos.flatMap(g => [g.casa, g.fora])]
+  .filter(Boolean))].map(t => `<option value="${esc(t)}">`).join("")}</datalist>`;
+
+function jogos(J) {
+  const pend = D.jogos.filter(g => !g.aprovado).sort((a, b) => a.data.localeCompare(b.data));
+  return `<form onsubmit="return enviar(event,'jogo')"><h3>Novo jogo</h3>
+    <input name="casa" placeholder="Time da casa" list="times" required><input name="fora" placeholder="Visitante" list="times" required>
+    ${times()}<input name="camp" placeholder="Campeonato" required><input name="data" type="date" required><button>Adicionar jogo</button></form>
+    <h3>Para conferir</h3>` + (pend.map(g => `<div class="linha"><b>${esc(g.casa)} x ${esc(g.fora)}</b><br>
+    <small>${esc(g.campeonato)} · ${g.data.split("-").reverse().join("/")}</small><br>
+    <button onclick="aberto=${g.id};desenhar()">Preencher</button>
+    <button class="off" onclick="acaoJogo('apagar_jogo',${g.id})">Apagar</button>
+    ${g.id === aberto ? conferencia(g, J) : ""}</div>`).join("") || "<p>Nenhum jogo pendente.</p>");
+}
+
+function conferencia(g, J) {
+  const elenco = J.filter(j => [g.casa, g.fora].some(t => t.toLowerCase() === j.time?.toLowerCase()));
+  const campos = { gol: "Gols", assist: "Assistências", desarme: "Desarmes", defesa: "Defesas", penalti: "Pênaltis defendidos",
+    amarelo: "Amarelos", vermelho: "Vermelhos", contra: "Gols contra" };
+  const cartao = j => {
+    const r = D.rascunhos.find(x => x.jogo === g.id && x.jogador === j.id), st = r?.stats ?? {};
+    return `<details><summary><b>${esc(j.nome)}</b> ${r ? `${sinal(r.pontos)} → ${Math.max(100, j.valor + r.pontos)} 🪙` : j.dono ? "(falta preencher)" : ""}</summary>
+    <form onsubmit="return enviar(event,'stats')"><input type="hidden" name="id" value="${j.id}">
+    <select name="sit">${[["jogou", "Jogou"], ["banco", "Banco sem entrar"], ["fora", "Não relacionado"]]
+      .map(([k, t]) => `<option value="${k}" ${st.sit === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+    ${Object.entries(campos).map(([k, t]) => `<label>${t}<input name="${k}" type="number" min="0" value="${st[k] ?? 0}"></label>`).join("")}
+    <button>Calcular</button></form></details>`;
+  };
+  return `<form onsubmit="return enviar(event,'placar')"><label>${esc(g.casa)}<input name="casa" type="number" min="0" value="${g.gols_casa ?? ""}" required></label>
+    <label>${esc(g.fora)}<input name="fora" type="number" min="0" value="${g.gols_fora ?? ""}" required></label><button>Salvar placar</button></form>
+    ${elenco.map(cartao).join("") || "<p>Nenhum jogador cadastrado nesses times.</p>"}
+    <p><button onclick="acaoJogo('aprovar_jogo',${g.id})">Aprovar resultado</button></p>`;
+}
+
+async function acaoJogo(f, id) {
+  if (!confirm(f === "aprovar_jogo" ? "Aprovar? Os valores vão mudar e não dá para desfazer." : "Apagar este jogo?")) return;
+  if (await rpc(f, { p_jogo: id })) desenhar();
 }
 
 function relogio() {
