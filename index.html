@@ -38,7 +38,19 @@ async function carregar() {
   const tk = await sb.rpc("tick");
   if (tk.error?.code === "23503") { await sb.auth.signOut(); return location.reload(); }
   const t = ["perfis", "jogadores", "partidas", "contratos", "opcoes", "jogos", "rascunhos"];
-  const r = await Promise.all(t.map(n => sb.from(n).select("*")));
+  const adm = D.perfis?.find(p => p.id === uid)?.admin;
+  const tudo = async n => {
+    let out = [];
+    for (let i = 0; ; i += 1000) {
+      let q = sb.from(n).select("*");
+      if (n === "jogadores") q = (adm ? q : q.neq("status", "disponivel")).order("id");
+      const r = await q.range(i, i + 999);
+      if (r.error) return r;
+      out = out.concat(r.data);
+      if (r.data.length < 1000) return { data: out };
+    }
+  };
+  const r = await Promise.all(t.map(tudo));
   if (r.some(x => x.error)) return $("app").textContent = "Erro ao carregar. Confira o schema.sql.";
   t.forEach((n, i) => D[n] = r[i].data);
   const agora = JSON.stringify(D);
@@ -76,12 +88,12 @@ function desenhar() {
   let h = mult > 1 ? `<div class="linha">🚨 Evento: gols e assistências valem ×${mult}</div>` : "";
   if (aba === "Mercado") {
     const ordem = { leilao: 0, livre: 1, disponivel: 2, contratado: 3 };
-    h += grade(J.sort((a, b) => ordem[a.status] - ordem[b.status]));
+    h += grade(J.filter(j => j.status !== "disponivel").sort((a, b) => ordem[a.status] - ordem[b.status]));
   } else if (aba === "Meu time") {
     h += grade(J.filter(j => j.dono === uid)) + "<h3>Contratos encerrados</h3>" +
       linhas(D.contratos.filter(c => c.perfil === uid).reverse().map(c => `${esc(jog(c.jogador).nome)}: ${c.preco} → ${c.retorno} (${sinal(c.retorno - c.preco)})`));
   } else if (aba === "Bolsa") {
-    h += linhas(J.sort((a, b) => b.variacao - a.variacao).map(j => `<b>${esc(j.nome)}</b> ${j.valor} 🪙 ${sinal(Number(j.variacao))}%`));
+    h += linhas(J.sort((a, b) => b.variacao - a.variacao).slice(0, 40).map(j => `<b>${esc(j.nome)}</b> ${j.valor} 🪙 ${sinal(Number(j.variacao))}%`));
   } else if (aba === "Ranking") {
     const soma = (p, c) => D.jogadores.reduce((s, j) => s + (j[p] === c.id ? (p === "dono" ? j.valor : j.lance) : 0), 0);
     const lista = (titulo, f, asc) => `<h3>${titulo}</h3>` + linhas(D.perfis.filter(p => p.aprovado).map(p => [p, f(p)]).filter(x => x[1] !== null)
@@ -106,7 +118,8 @@ function admin(J) {
   return `<h3>Participantes</h3>${gente || "<p>Ninguém além de você ainda.</p>"}<form onsubmit="return enviar(event,'abrir')"><h3>Abrir mercado</h3>
   <label>Sortear quantos<input name="qtd" type="number" min="1" max="20" value="5"></label>
   <label>Rodadas de contrato<input name="rodadas" type="number" min="1" max="10" value="2"></label>
-  <details><summary>Ou escolher a dedo</summary>${J.filter(j => ["disponivel", "livre"].includes(j.status))
+  <details><summary>Ou escolher a dedo</summary>${J.filter(j => ["disponivel", "livre"].includes(j.status) && (!D.jogos.some(g => !g.aprovado) ||
+      D.jogos.some(g => !g.aprovado && [g.casa, g.fora].some(t => t.toLowerCase() === j.time?.toLowerCase()))))
     .map(j => `<label>${esc(j.nome)}<input type="checkbox" name="ids" value="${j.id}"></label>`).join("")}</details>
   <button>Abrir leilões</button></form>
   <form onsubmit="return enviar(event,'salvar')"><h3>Cadastrar ou corrigir jogador</h3><input name="nome" placeholder="Nome" required>
@@ -165,19 +178,25 @@ const times = () => `<datalist id="times">${[...new Set([...D.jogadores.map(j =>
 
 function jogos(J) {
   const pend = D.jogos.filter(g => !g.aprovado).sort((a, b) => a.data.localeCompare(b.data));
-  return `<form onsubmit="return enviar(event,'jogo')"><h3>Novo jogo</h3>
+  return `<h3>Buscar jogos</h3>
+    <p>${[["Ontem", -1], ["Hoje", 0], ["Amanhã", 1]].map(([t, d]) => `<button onclick="buscar(${d})">${t}</button>`).join(" ")}</p>
+    ${achados.length ? `<label>Força dos times<select id="forca"><option value="1">Normal</option><option value="1.5">Grande (×1,5)</option><option value="2">Gigante (×2)</option></select></label>` : ""}
+    ${achados.map((g, i) => `<div class="linha">${esc(g.casa)} x ${esc(g.fora)}<br><small>${esc(g.camp)} · ${g.data.split("-").reverse().join("/")} · ${g.status}</small><br>
+      ${D.jogos.some(x => x.api_id === g.id) ? "Já adicionado" : `<button onclick="importarJogo(${i})">Adicionar</button>`}</div>`).join("")}
+    <form onsubmit="return enviar(event,'jogo')"><h3>Novo jogo</h3>
     <input name="casa" placeholder="Time da casa" list="times" required><input name="fora" placeholder="Visitante" list="times" required>
     ${times()}<input name="camp" placeholder="Campeonato" required><input name="data" type="date" required><button>Adicionar jogo</button></form>
     <h3>Para conferir</h3>` + (pend.map(g => `<div class="linha"><b>${esc(g.casa)} x ${esc(g.fora)}</b><br>
     <small>${esc(g.campeonato)} · ${g.data.split("-").reverse().join("/")}</small><br>
     <button onclick="aberto=${g.id};desenhar()">Preencher</button>
     <button class="off" onclick="acaoJogo('apagar_jogo',${g.id})">Apagar</button>
+    ${g.api_id ? `<button onclick="resultado(${g.id})">Buscar resultado</button>` : ""}
     ${g.id === aberto ? conferencia(g, J) : ""}</div>`).join("") || "<p>Nenhum jogo pendente.</p>");
 }
 
 function conferencia(g, J) {
   const elenco = J.filter(j => [g.casa, g.fora].some(t => t.toLowerCase() === j.time?.toLowerCase()));
-  const campos = { gol: "Gols", assist: "Assistências", desarme: "Desarmes", defesa: "Defesas", penalti: "Pênaltis defendidos",
+  const campos = { nota: "Nota (3 a 10)", perdido: "Pênaltis perdidos", gol: "Gols", assist: "Assistências", desarme: "Desarmes", defesa: "Defesas", penalti: "Pênaltis defendidos",
     amarelo: "Amarelos", vermelho: "Vermelhos", contra: "Gols contra" };
   const cartao = j => {
     const r = D.rascunhos.find(x => x.jogo === g.id && x.jogador === j.id), st = r?.stats ?? {};
@@ -185,13 +204,38 @@ function conferencia(g, J) {
     <form onsubmit="return enviar(event,'stats')"><input type="hidden" name="id" value="${j.id}">
     <select name="sit">${[["jogou", "Jogou"], ["banco", "Banco sem entrar"], ["fora", "Não relacionado"]]
       .map(([k, t]) => `<option value="${k}" ${st.sit === k ? "selected" : ""}>${t}</option>`).join("")}</select>
-    ${Object.entries(campos).map(([k, t]) => `<label>${t}<input name="${k}" type="number" min="0" value="${st[k] ?? 0}"></label>`).join("")}
+    ${Object.entries(campos).map(([k, t]) => `<label>${t}<input name="${k}" type="number" min="0" step="any" value="${st[k] ?? (k === "nota" ? 6.7 : 0)}"></label>`).join("")}
     <button>Calcular</button></form></details>`;
   };
   return `<form onsubmit="return enviar(event,'placar')"><label>${esc(g.casa)}<input name="casa" type="number" min="0" value="${g.gols_casa ?? ""}" required></label>
     <label>${esc(g.fora)}<input name="fora" type="number" min="0" value="${g.gols_fora ?? ""}" required></label><button>Salvar placar</button></form>
     ${elenco.map(cartao).join("") || "<p>Nenhum jogador cadastrado nesses times.</p>"}
     <p><button onclick="acaoJogo('aprovar_jogo',${g.id})">Aprovar resultado</button></p>`;
+}
+
+let achados = [];
+async function api(body) {
+  $("app").style.opacity = .5;
+  const { data, error } = await sb.functions.invoke("api", { body });
+  $("app").style.opacity = 1;
+  if (error || data.erro) return alert(data?.erro ?? error.message);
+  return data;
+}
+async function buscar(dia) {
+  const r = await api({ acao: "jogos", dia });
+  if (!r) return;
+  achados = r; desenhar();
+  if (!r.length) alert("Nenhum jogo dos seus campeonatos nesse dia.");
+}
+async function importarJogo(i) {
+  const r = await api({ acao: "importar", jogo: achados[i], forca: +$("forca").value });
+  if (!r) return;
+  await carregar(); desenhar(); alert(`Jogo adicionado com ${r.total} jogadores.`);
+}
+async function resultado(id) {
+  const r = await api({ acao: "resultado", jogo: id });
+  await carregar(); if (r) aberto = id; desenhar();
+  if (r) alert("Confira os valores e toque em Aprovar resultado.");
 }
 
 async function acaoJogo(f, id) {
@@ -215,6 +259,6 @@ function relogio() {
   }
   uid = session.user.id;
   await carregar();
-  setInterval(carregar, 3000); setInterval(relogio, 500);
+  setInterval(carregar, 5000); setInterval(relogio, 500);
 })();
 </script></body></html>
