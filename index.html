@@ -35,7 +35,8 @@ async function rpc(f, args) {
 }
 
 async function carregar() {
-  await sb.rpc("tick");
+  const tk = await sb.rpc("tick");
+  if (tk.error?.code === "23503") { await sb.auth.signOut(); return location.reload(); }
   const t = ["perfis", "jogadores", "partidas", "contratos", "opcoes"];
   const r = await Promise.all(t.map(n => sb.from(n).select("*")));
   if (r.some(x => x.error)) return $("app").textContent = "Erro ao carregar. Confira o schema.sql.";
@@ -47,7 +48,7 @@ async function carregar() {
 function topo() {
   const eu = D.perfis.find(p => p.id === uid);
   $("eu").innerHTML = `<b>${eu.saldo} 🪙</b> <button onclick="sb.auth.signOut().then(()=>location.reload())">Sair</button>`;
-  const abas = ["Mercado", "Meu time", "Bolsa", "Ranking", ...(eu.admin ? ["Admin"] : [])];
+  const abas = !eu.aprovado ? [] : ["Mercado", "Meu time", "Bolsa", "Ranking", ...(eu.admin ? ["Admin"] : [])];
   $("nav").innerHTML = abas.map(a => `<button class="${a === aba ? "" : "off"}" onclick="ir('${a}')">${a}</button>`).join("");
 }
 function ir(a) { aba = a; topo(); desenhar(); }
@@ -68,6 +69,8 @@ const grade = l => l.length ? `<div class="grade">${l.map(figurinha).join("")}</
 const linhas = l => l.map(x => `<div class="linha">${x}</div>`).join("") || "<p>Ainda sem dados.</p>";
 
 function desenhar() {
+  if (!D.perfis.find(p => p.id === uid).aprovado)
+    return $("app").innerHTML = "<div class='linha'>Conta criada. Avise o admin quem você é e aguarde a aprovação.</div>";
   const J = [...D.jogadores].sort((a, b) => b.valor - a.valor);
   const mult = D.opcoes[0].evento;
   let h = mult > 1 ? `<div class="linha">🚨 Evento: gols e assistências valem ×${mult}</div>` : "";
@@ -81,7 +84,7 @@ function desenhar() {
     h += linhas(J.sort((a, b) => b.variacao - a.variacao).map(j => `<b>${esc(j.nome)}</b> ${j.valor} 🪙 ${sinal(Number(j.variacao))}%`));
   } else if (aba === "Ranking") {
     const soma = (p, c) => D.jogadores.reduce((s, j) => s + (j[p] === c.id ? (p === "dono" ? j.valor : j.lance) : 0), 0);
-    const lista = (titulo, f, asc) => `<h3>${titulo}</h3>` + linhas(D.perfis.map(p => [p, f(p)]).filter(x => x[1] !== null)
+    const lista = (titulo, f, asc) => `<h3>${titulo}</h3>` + linhas(D.perfis.filter(p => p.aprovado).map(p => [p, f(p)]).filter(x => x[1] !== null)
       .sort((a, b) => asc ? a[1] - b[1] : b[1] - a[1]).slice(0, 10).map(([p, v], i) => `${i + 1}. ${esc(p.nome)}: ${v} 🪙`));
     const de = (p, f) => { const l = D.contratos.filter(c => c.perfil === p.id); return l.length ? f(l) : null; };
     h += lista("Patrimônio", p => p.saldo + soma("dono", p) + soma("lider", p)) +
@@ -95,7 +98,11 @@ function desenhar() {
 function admin(J) {
   const op = J.map(j => `<option value="${j.id}">${esc(j.nome)}</option>`).join("");
   const num = (n, r) => `<label>${r}<input name="${n}" type="number" min="0" value="0"></label>`;
-  return `<form onsubmit="return enviar(event,'abrir')"><h3>Abrir mercado</h3>
+  const gente = D.perfis.filter(p => !p.admin).sort((a, b) => a.aprovado - b.aprovado)
+    .map(p => `<div class="linha"><b>${esc(p.nome)}</b> ${p.aprovado ? "" : "(aguardando)"}
+      ${p.aprovado ? "" : `<button onclick="membro('aprovar','${p.id}')">Aprovar</button>`}
+      <button class="off" onclick="membro('remover','${p.id}')">Remover</button></div>`).join("");
+  return `<h3>Participantes</h3>${gente || "<p>Ninguém além de você ainda.</p>"}<form onsubmit="return enviar(event,'abrir')"><h3>Abrir mercado</h3>
   <input name="qtd" type="number" min="1" max="10" value="5"><button>Abrir leilões</button></form>
   <form onsubmit="return enviar(event,'partida')"><h3>Registrar partida</h3><select name="id">${op}</select>
   <input name="partida" placeholder="Ex.: Real x Barça 10/01" required>
@@ -115,13 +122,17 @@ function admin(J) {
 async function entrar(e) {
   e.preventDefault();
   const v = Object.fromEntries(new FormData(e.target));
-  const conta = { email: v.email, password: v.senha };
+  const apelido = v.apelido.trim();
+  // quem já criou conta com e-mail pode digitar o e-mail no campo
+  const email = apelido.includes("@") ? apelido : apelido.toLowerCase() + "@jogador.bolsadoscraques.app";
+  const conta = { email, password: v.senha };
   let r;
   if (e.submitter.value === "criar") {
-    if (!v.apelido.trim()) return alert("Escolha um apelido.");
-    r = await sb.auth.signUp({ ...conta, options: { data: { full_name: v.apelido.trim() } } });
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(apelido)) return alert("Apelido: de 3 a 20 letras ou números, sem espaços e sem acentos.");
+    r = await sb.auth.signUp({ ...conta, options: { data: { full_name: apelido } } });
   } else r = await sb.auth.signInWithPassword(conta);
-  if (r.error) return alert(r.error.message);
+  if (r.error) return alert(/Invalid login/.test(r.error.message) ? "Apelido ou senha errados."
+    : /already registered/.test(r.error.message) ? "Esse apelido já existe." : r.error.message);
   if (!r.data.session) return alert("Confirme seu e-mail ou desligue 'Confirm email' no Supabase.");
   location.reload();
 }
@@ -142,6 +153,11 @@ async function enviar(e, tipo) {
   if (await rpc(...args)) { alert("Feito!"); desenhar(); }
 }
 
+async function membro(acao, id) {
+  if (acao === "remover" && !confirm(`Remover ${D.perfis.find(p => p.id === id).nome}? Não dá para desfazer.`)) return;
+  if (await rpc(acao, { p_id: id })) desenhar();
+}
+
 function relogio() {
   document.querySelectorAll("[data-fim]").forEach(e =>
     e.textContent = Math.max(0, Math.ceil((new Date(e.dataset.fim) - Date.now()) / 1000)) + "s");
@@ -151,8 +167,7 @@ function relogio() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) {
     $("app").innerHTML = `<p>Dispute craques em leilão e lucre quando eles jogarem bem.</p>
-      <form onsubmit="entrar(event)"><input name="apelido" placeholder="Apelido (só para criar conta)" maxlength="20">
-      <input name="email" type="email" placeholder="E-mail" required>
+      <form onsubmit="entrar(event)"><input name="apelido" placeholder="Apelido ou nome" autocapitalize="none" required>
       <input name="senha" type="password" placeholder="Senha (mínimo 6)" minlength="6" required>
       <button value="entrar">Entrar</button><button class="off" value="criar">Criar conta</button></form>`;
     return;
